@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f766e">
-<meta name="app-version" content="7">
+<meta name="app-version" content="8">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <title>صندوق المشتريات</title>
@@ -135,7 +135,7 @@ var CUR={IQD:'دينار',USD:'دولار'};
 var TYPE={'in':'وارد','out':'صادر','adv':'سلفة'};
 var db={seq:0,entries:[],projects:{1:[],2:[]},names:{1:'صندوق 1',2:'صندوق 2'}};
 var ui={tab:'home',day:todayStr(),worker:null,q:'',rpt:{type:'day',day:todayStr(),from:todayStr(),to:todayStr(),worker:'',proj:''},proj:'',box:(lsGet('mcb_box')==='2'?2:1)};
-var sheetOpen=false,viewerOpen=false,viewRep=null,zoomed=false;
+var sheetOpen=false,viewerOpen=false,viewRep=null,zoomed=false,needRefresh=false;
 
 /* ---------- in-app updates ---------- */
 var UPDATE_URL=window.__MCB_UPDATE_URL||'https://raw.githubusercontent.com/ghassan-sabei/market-cashbox-2.-/main/www/app.html';
@@ -193,7 +193,11 @@ function fixDb(){
 }
 function EN(){return db.entries.filter(function(e){return (e.box||1)===ui.box})}
 function boxName(k){return db.names[k||ui.box]}
-function load(){try{var s=localStorage.getItem(KEY);if(s){var d=JSON.parse(s);if(d&&Array.isArray(d.entries)){db=d;fixDb();if(!db.seq)db.seq=db.entries.reduce(function(m,e){return Math.max(m,e.id||0)},0)}}}catch(e){}}
+function newId(){return 'x'+Date.now().toString(36)+Math.random().toString(36).slice(2,8)}
+/* old entries had ids 1,2,3 per phone; give each a fixed id that won't clash with another device */
+function legacyId(e){return 'm'+(Number(e.ts)||0).toString(36)+'_'+e.id}
+function fixIds(list){var seen={};list.forEach(function(e){if(typeof e.id!=='string'||!e.id)e.id=e.id?legacyId(e):newId();while(seen[e.id])e.id=newId();seen[e.id]=1})}
+function load(){try{var s=localStorage.getItem(KEY);if(s){var d=JSON.parse(s);if(d&&Array.isArray(d.entries)){db=d;fixDb();var had=db.entries.some(function(e){return typeof e.id!=='string'});fixIds(db.entries);if(had)save()}}}catch(e){}}
 function save(){try{localStorage.setItem(KEY,JSON.stringify(db));return true}catch(e){toast('تعذر حفظ البيانات: الذاكرة ممتلئة');return false}}
 function lsGet(k){try{return localStorage.getItem(k)}catch(e){return null}}
 function lsSet(k,v){try{localStorage.setItem(k,v)}catch(e){}}
@@ -228,8 +232,8 @@ function backupWarn(){
   if(!db.entries.length)return '';
   var last=lsGet(KEY_BK);
   var days=last?Math.floor((new Date(todayStr())-new Date(last))/86400000):999;
-  if(days<7)return '';
-  return '<div class="card warn">'+(last?'آخر نسخة احتياطية كانت قبل '+days+' يوم.':'لم تأخذ نسخة احتياطية بعد.')+' البيانات محفوظة على هذا الجوال فقط، فاحفظ نسخة من تبويب «النسخ».</div>';
+  if(days<(sy.joined?30:7))return '';
+  return '<div class="card warn">'+(last?'آخر نسخة احتياطية كانت قبل '+days+' يوم.':'لم تأخذ نسخة احتياطية بعد.')+(sy.joined?' البيانات محفوظة على السيرفر أيضاً، والنسخة احتياط إضافي.':' البيانات محفوظة على هذا الجوال فقط، فاحفظ نسخة من تبويب «الإعدادات».')+'</div>';
 }
 
 function itemHTML(e,showDate){
@@ -249,7 +253,7 @@ function renderHome(){
   var list=EN().filter(function(e){return e.date===ui.day&&(!ui.proj||(e.type!=='in'&&e.project===ui.proj))}).sort(cmp);
   var ds=sums(list);
   var h=updateBanner()+backupWarn();
-  h+='<div class="card"><div class="lbl">رصيد الصندوق الحالي</div><div class="bal">'+balCell('دينار',bal.IQD)+balCell('دولار',bal.USD)+'</div></div>';
+  h+='<div class="card"><div class="lbl">رصيد الصندوق الحالي</div><div class="bal">'+balCell('دينار',bal.IQD)+balCell('دولار',bal.USD)+'</div>'+syncLine()+'</div>';
   h+='<div class="btns"><button class="btn in" data-add="in">＋ وارد</button><button class="btn out" data-add="out">－ صادر</button><button class="btn adv" data-add="adv">سلفة</button></div>';
   h+='<div class="card daybar"><button class="sm" id="dprev">‹ السابق</button><input type="date" id="dday" value="'+ui.day+'"><button class="sm" id="dnext">التالي ›</button></div>';
   if(pn.length)h+='<div class="card"><label class="lbl">عرض مشروع</label><select id="hproj"><option value="">كل المشاريع</option>'+pn.map(function(x){return '<option value="'+esc(x)+'"'+(x===ui.proj?' selected':'')+'>'+esc(x)+'</option>'}).join('')+'</select></div>';
@@ -347,12 +351,13 @@ function showPreview(){
 
 function renderSettings(){
   var last=lsGet(KEY_BK);
-  var h='<div class="card"><div class="lbl">البيانات المحفوظة على هذا الجوال</div><div style="font-size:18px;font-weight:700">'+EN().length+' حركة في '+esc(boxName())+' ('+db.entries.length+' بالمجموع)</div><div class="lbl" style="margin-top:6px">آخر نسخة احتياطية: '+(last?fmtDate(last):'لا يوجد')+'</div></div>';
+  var h='<div class="card"><div class="lbl">'+(sy.joined?'البيانات (متزامنة مع السيرفر)':'البيانات المحفوظة على هذا الجوال')+'</div><div style="font-size:18px;font-weight:700">'+EN().length+' حركة في '+esc(boxName())+' ('+db.entries.length+' بالمجموع)</div><div class="lbl" style="margin-top:6px">آخر نسخة احتياطية: '+(last?fmtDate(last):'لا يوجد')+'</div></div>';
   var bh='<div class="card"><h4>أسماء الصناديق</h4><div class="lbl">يظهر الاسم في الشريط السفلي وأعلى الشاشة وفي التقارير.</div>';
   [1,2].forEach(function(k){bh+='<label class="lbl">الصندوق '+k+'</label><input id="bn'+k+'" autocomplete="off" value="'+esc(boxName(k))+'">'});
   bh+='<button class="btn pri" id="bnsave" style="width:100%;margin-top:8px">حفظ الأسماء</button></div>';
   var pn=projectNames(),used={};
   EN().forEach(function(e){if(e.project)used[e.project]=1});
+  h+=serverCard();
   h+=bh;
   h+='<div class="card"><h4>مشاريع '+esc(boxName())+'</h4><div class="lbl">سجّل أسماء المشاريع هنا، وتظهر كخيارات عند تسجيل الصادر والسلف. لكل صندوق قائمة مشاريعه (غيّر الصندوق من الشريط السفلي).</div>';
   h+='<div class="row" style="margin-top:8px"><input id="p_new" autocomplete="off" placeholder="اسم مشروع جديد"><button class="btn pri" id="padd">إضافة</button></div>';
@@ -361,8 +366,8 @@ function renderSettings(){
   var pu=pendingUpdate();
   h+='<div class="card"><h4>إصدار البرنامج: '+APP_VERSION+'</h4>'+(isNative()?'<div class="lbl">يتحقق البرنامج من التحديثات تلقائياً عند فتحه، وتصلك بدون تنزيل ملف جديد.</div>'+(pu?'<button class="btn pri" id="applyupd" style="width:100%">يوجد تحديث (إصدار '+pu+')، اضغط لتطبيقه</button>':'<button class="btn" id="chkupd" style="width:100%">التحقق من التحديث</button>'):'<div class="lbl">التحديثات التلقائية متوفرة في تطبيق الأندرويد.</div>')+'</div>';
   h+='<div class="card"><h4>نسخة احتياطية</h4><div class="lbl">يحفظ ملفاً بكل بياناتك، ثم تختار واتساب أو أي مكان لإرساله لنفسك.</div><button class="btn pri" id="bk" style="width:100%">حفظ / إرسال نسخة احتياطية</button></div>';
-  h+='<div class="card"><h4>استرجاع نسخة</h4><div class="lbl">اختر ملف النسخة الاحتياطية. سيستبدل البيانات الحالية.</div><button class="btn" id="rs" style="width:100%">اختيار ملف النسخة</button></div>';
-  h+='<div class="card"><h4>حذف كل البيانات</h4><div class="lbl">لا يمكن التراجع. خذ نسخة احتياطية أولاً.</div><button class="btn danger" id="wipe" style="width:100%">حذف كل شيء</button></div>';
+  h+='<div class="card"><h4>استرجاع نسخة</h4><div class="lbl">'+(sy.joined?'اختر ملف النسخة. تُضاف الحركات غير الموجودة فقط، ولا يُحذف شيء من السيرفر.':'اختر ملف النسخة الاحتياطية. سيستبدل البيانات الحالية.')+'</div><button class="btn" id="rs" style="width:100%">اختيار ملف النسخة</button></div>';
+  if(!sy.joined)h+='<div class="card"><h4>حذف كل البيانات</h4><div class="lbl">لا يمكن التراجع. خذ نسخة احتياطية أولاً.</div><button class="btn danger" id="wipe" style="width:100%">حذف كل شيء</button></div>';
   $('app').innerHTML=h;
 }
 
@@ -403,7 +408,7 @@ function openForm(type,entry,presetWorker){
     confirmBox('حذف هذه الحركة نهائياً؟','حذف',true).then(function(ok){
       if(!ok)return;
       db.entries=db.entries.filter(function(x){return x.id!==entry.id});
-      save();closeSheet();render();toast('تم الحذف');
+      save();queueDel(entry.id);closeSheet();render();toast('تم الحذف');
     });
   };
   if(!edit)setTimeout(function(){var a=$('f_amt');if(a)a.focus()},250);
@@ -428,9 +433,11 @@ function saveForm(type,entry){
     if(!rec.worker)return err('اكتب اسم العامل');
     if(!rec.project)return err('اختر المشروع (أضفه من الإعدادات)');
   }
-  if(entry){var i=db.entries.findIndex(function(x){return x.id===entry.id});rec.id=entry.id;rec.ts=entry.ts;rec.box=entry.box||1;db.entries[i]=rec}
-  else{rec.id=++db.seq;rec.ts=Date.now();rec.box=ui.box;db.entries.push(rec)}
+  rec.u=Date.now();
+  if(entry){var i=db.entries.findIndex(function(x){return x.id===entry.id});rec.id=entry.id;rec.ts=entry.ts;rec.box=entry.box||1;if(i>=0)db.entries[i]=rec;else db.entries.push(rec)}
+  else{rec.id=newId();rec.ts=rec.u;rec.box=ui.box;db.entries.push(rec)}
   if(!save())return;
+  queueEntry(rec);
   lsSet(KEY_CUR,cur);
   if(rec.project)lsSet('mcb_proj',rec.project);
   ui.day=date;
@@ -442,7 +449,7 @@ function saveForm(type,entry){
 /* ---------- sheet / confirm / history ---------- */
 function openSheet(){$('ov').classList.remove('hidden');if(!sheetOpen){sheetOpen=true;history.pushState({s:1},'')}}
 function closeSheet(){if(sheetOpen)history.back()}
-function hideSheet(){sheetOpen=false;$('ov').classList.add('hidden')}
+function hideSheet(){sheetOpen=false;$('ov').classList.add('hidden');if(needRefresh)setTimeout(refreshView,0)}
 function confirmBox(msg,okText,danger){
   return new Promise(function(res){
     var o=$('cf');
@@ -640,7 +647,7 @@ async function openPreview(rep){
     if(!viewerOpen){viewerOpen=true;history.pushState({v:1},'')}
   }catch(e){toast('تعذر تجهيز المعاينة: '+(e&&e.message||e))}
 }
-function hideViewer(){viewerOpen=false;viewRep=null;$('vw').classList.add('hidden');$('vw').innerHTML=''}
+function hideViewer(){viewerOpen=false;viewRep=null;$('vw').classList.add('hidden');$('vw').innerHTML='';if(needRefresh)setTimeout(refreshView,0)}
 function closeViewer(){if(viewerOpen)history.back()}
 async function printAny(rep){
   if(!isNative()){printReport(rep);return}
@@ -665,13 +672,27 @@ function printReport(rep){
 }
 
 async function doBackup(){
-  var payload=JSON.stringify({app:'market-cashbox',version:1,exported:new Date().toISOString(),seq:db.seq,projects:db.projects,names:db.names,entries:db.entries});
+  var payload=JSON.stringify({app:'market-cashbox',version:1,exported:new Date().toISOString(),projects:db.projects,names:db.names,entries:db.entries});
   var blob=new Blob([payload],{type:'application/json'});
   var ok=await shareFile(blob,'market-cashbox-backup-'+todayStr()+'.json','نسخة احتياطية - صندوق المشتريات');
   if(ok){lsSet(KEY_BK,todayStr());if(ui.tab==='set')renderSettings();toast('تم حفظ النسخة')}
 }
 function validEntry(e){
   return e&&['in','out','adv'].indexOf(e.type)>=0&&(e.cur==='IQD'||e.cur==='USD')&&typeof e.amount==='number'&&e.amount>0&&/^\d{4}-\d{2}-\d{2}$/.test(e.date||'');
+}
+function cleanEntry(e){return {id:e.id||0,type:e.type,date:e.date,cur:e.cur,amount:e.amount,seller:e.seller||'',item:e.item||'',inv:e.inv||'',project:e.project||'',box:e.box===2?2:1,worker:e.worker||'',note:e.note||'',ts:e.ts||0,u:Number(e.u)||0}}
+function restoreMerge(d,good){
+  var list=good.map(cleanEntry);fixIds(list);
+  var have={};db.entries.forEach(function(e){have[e.id]=1});
+  var add=list.filter(function(e){return !have[e.id]});
+  if(!add.length)return toast('كل حركات الملف موجودة أصلاً');
+  confirmBox('سيتم إضافة '+add.length+' حركة من الملف غير موجودة حالياً، ورفعها للسيرفر. لن يُحذف شيء. متابعة؟','إضافة',false).then(function(ok){
+    if(!ok)return;
+    lsSet(KEY_PREV,JSON.stringify(db));
+    add.forEach(function(e){if(!e.u)e.u=e.ts||Date.now();db.entries.push(e);queueEntry(e,true)});
+    if(d.projects&&typeof d.projects==='object')[1,2].forEach(function(k){(Array.isArray(d.projects[k])?d.projects[k]:[]).forEach(function(x){if(typeof x==='string'&&x&&db.projects[k].indexOf(x)<0){db.projects[k].push(x);queueProject(k,x,false,true)}})});
+    save();saveSync();render();toast('تمت إضافة '+add.length+' حركة');syncSoon();
+  });
 }
 function doRestore(file){
   var r=new FileReader();
@@ -680,16 +701,12 @@ function doRestore(file){
     if(!d||d.app!=='market-cashbox'||!Array.isArray(d.entries))return toast('هذا ليس ملف نسخة احتياطية للبرنامج');
     var good=d.entries.filter(validEntry);
     if(!good.length&&d.entries.length)return toast('الملف لا يحتوي بيانات صالحة');
+    if(sy.joined)return restoreMerge(d,good);
     confirmBox('سيتم استبدال البيانات الحالية ('+db.entries.length+' حركة) بـ '+good.length+' حركة من الملف. متابعة؟','استرجاع',true).then(function(ok){
       if(!ok)return;
       lsSet(KEY_PREV,JSON.stringify(db));
-      var seq=0;
-      db={seq:0,projects:d.projects,names:d.names,entries:good.map(function(e){
-        seq=Math.max(seq,e.id||0);
-        return {id:e.id||0,type:e.type,date:e.date,cur:e.cur,amount:e.amount,seller:e.seller||'',item:e.item||'',inv:e.inv||'',project:e.project||'',box:e.box===2?2:1,worker:e.worker||'',note:e.note||'',ts:e.ts||0};
-      })};
-      db.entries.forEach(function(e){if(!e.id)e.id=++seq});
-      db.seq=seq;fixDb();
+      db={projects:d.projects,names:d.names,entries:good.map(cleanEntry)};
+      fixIds(db.entries);fixDb();
       [1,2].forEach(function(k){db.projects[k]=db.projects[k].filter(function(x){return typeof x==='string'&&x})});
       save();render();toast('تم الاسترجاع');
     });
@@ -697,10 +714,240 @@ function doRestore(file){
   r.readAsText(file);
 }
 
+/* ---------- server sync (Firebase project market-cashbox) ----------
+   Plain REST calls (no Firebase library), so the whole app still updates in-app as one file.
+   Data path: b/{project code}/e/{id}. Without the code nothing can be found: the rules allow
+   no listing above the code. Every record has its own id; each device saves locally first and
+   uploads when online. Same record edited on two devices: the later edit (u) wins.
+   Deleted records stay on the server as {d:true} so the delete reaches the other device. */
+var FB_KEY='AIzaSyAPW6lbksLsDn2rA37WFoMRmdBMfoprwrQ',FB_PROJ='market-cashbox';
+var FS_DB='projects/'+FB_PROJ+'/databases/(default)/documents';
+var FS_URL='https://firestore.googleapis.com/v1/'+FS_DB;
+var KEY_SYNC='mcb_sync';
+var sy=loadSync();
+var syState={st:sy.joined?'wait':'off',msg:'',at:0},syBusy=false,syAgain=false,syTimer=null,fbTok=null,fbTokExp=0;
+function loadSync(){var o=null;try{o=JSON.parse(lsGet(KEY_SYNC)||'null')}catch(e){}o=o||{};return {code:o.code||'',joined:!!o.joined&&!!o.code,last:Number(o.last)||0,pend:o.pend&&typeof o.pend==='object'?o.pend:{},rt:o.rt||''}}
+function saveSync(){try{localStorage.setItem(KEY_SYNC,JSON.stringify(sy))}catch(e){toast('تعذر حفظ بيانات المزامنة: الذاكرة ممتلئة')}}
+function pendCount(){return Object.keys(sy.pend).length}
+function validCode(c){return /^[A-Za-z0-9]{12,40}$/.test(c)&&/[A-Za-z]/.test(c)&&/[0-9]/.test(c)}
+function genCode(){var a='abcdefghjkmnpqrstuvwxyz23456789',r=new Uint32Array(16),s='';crypto.getRandomValues(r);for(var i=0;i<16;i++)s+=a[r[i]%a.length];if(!/[0-9]/.test(s))s=s.slice(0,15)+'7';if(!/[a-z]/.test(s))s='k'+s.slice(1);return s}
+function maskCode(c){return c.slice(0,3)+'••••••'+c.slice(-2)}
+function hexOf(str){return Array.prototype.map.call(new TextEncoder().encode(str),function(b){return (b<16?'0':'')+b.toString(16)}).join('')}
+function projDocId(box,name){return 'cfg_p_'+box+'_'+hexOf(name)}
+
+/* --- queue local changes (only after this device joined the server) --- */
+function entryJson(e){return JSON.stringify(cleanEntry(e))}
+function queue(id,j,u,del,noSave){if(!sy.joined)return;sy.pend[id]={j:j,u:u,d:!!del};if(!noSave){saveSync();syncSoon()}}
+function queueEntry(e,noSave){queue(e.id,entryJson(e),e.u||Date.now(),false,noSave)}
+function queueDel(id){queue(id,'',Date.now(),true)}
+function queueNames(){db.cu=db.cu||{};db.cu.cfg_names=Date.now();save();queue('cfg_names',JSON.stringify(db.names),db.cu.cfg_names,false)}
+function queueProject(box,name,del,noSave){var id=projDocId(box,name);db.cu=db.cu||{};db.cu[id]=Date.now();save();queue(id,JSON.stringify({box:box,name:name}),db.cu[id],del,noSave)}
+
+/* --- REST --- */
+function SyErr(kind,msg){this.kind=kind;this.message=msg}
+async function req(url,opt){
+  var r;
+  try{r=await fetch(url,opt)}catch(e){throw new SyErr('offline','لا يوجد إنترنت')}
+  var d=null;try{d=await r.json()}catch(e){}
+  if(!r.ok){
+    var m=d&&d.error?(d.error.message||d.error.status||''):'';
+    if(Array.isArray(d)&&d[0]&&d[0].error)m=d[0].error.message||'';
+    var kind=r.status===403||/PERMISSION_DENIED|insufficient permissions/i.test(m)?'denied':(r.status===401?'auth':'err');
+    throw new SyErr(kind,m||('HTTP '+r.status));
+  }
+  return d;
+}
+async function token(){
+  if(fbTok&&Date.now()<fbTokExp-120000)return fbTok;
+  if(sy.rt){
+    try{
+      var d=await req('https://securetoken.googleapis.com/v1/token?key='+FB_KEY,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'grant_type=refresh_token&refresh_token='+encodeURIComponent(sy.rt)});
+      fbTok=d.id_token;fbTokExp=Date.now()+(parseInt(d.expires_in,10)||3600)*1000;if(d.refresh_token&&d.refresh_token!==sy.rt){sy.rt=d.refresh_token;saveSync()}
+      return fbTok;
+    }catch(e){if(e.kind==='offline')throw e;sy.rt=''}
+  }
+  var u=await req('https://identitytoolkit.googleapis.com/v1/accounts:signUp?key='+FB_KEY,{method:'POST',headers:{'Content-Type':'application/json'},body:'{"returnSecureToken":true}'});
+  fbTok=u.idToken;fbTokExp=Date.now()+(parseInt(u.expiresIn,10)||3600)*1000;sy.rt=u.refreshToken;saveSync();
+  return fbTok;
+}
+async function api(url,body){
+  var t=await token();
+  try{return await req(url,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+t},body:JSON.stringify(body)})}
+  catch(e){if(e.kind!=='auth')throw e;fbTok=null;t=await token();return req(url,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+t},body:JSON.stringify(body)})}
+}
+function parseDoc(doc){
+  var f=doc.fields||{};
+  return {id:doc.name.split('/').pop(),j:f.j&&f.j.stringValue||'',u:Number(f.u&&f.u.integerValue)||0,d:!!(f.d&&f.d.booleanValue),st:f.st&&f.st.timestampValue||''};
+}
+/* all records changed since `since` (ISO time), in pages, ordered by server time */
+async function pullDocs(code,since){
+  var out=[],cur=null;
+  for(var guard=0;guard<200;guard++){
+    var q={from:[{collectionId:'e'}],orderBy:[{field:{fieldPath:'st'},direction:'ASCENDING'},{field:{fieldPath:'__name__'},direction:'ASCENDING'}],limit:500};
+    if(since)q.where={fieldFilter:{field:{fieldPath:'st'},op:'GREATER_THAN_OR_EQUAL',value:{timestampValue:since}}};
+    if(cur)q.startAt={values:[{timestampValue:cur.st},{referenceValue:FS_DB+'/b/'+code+'/e/'+cur.id}],before:false};
+    var res=await api(FS_URL+'/b/'+code+':runQuery',{structuredQuery:q});
+    var docs=(res||[]).filter(function(x){return x.document}).map(function(x){return parseDoc(x.document)});
+    out=out.concat(docs);
+    if(docs.length<500)break;
+    cur=docs[docs.length-1];
+  }
+  return out;
+}
+async function pushDocs(code,items){
+  for(var i=0;i<items.length;i+=400){
+    var chunk=items.slice(i,i+400);
+    await api(FS_URL+':commit',{writes:chunk.map(function(it){return {
+      update:{name:FS_DB+'/b/'+code+'/e/'+it.id,fields:{j:{stringValue:it.j},u:{integerValue:String(it.u)},d:{booleanValue:!!it.d}}},
+      updateTransforms:[{fieldPath:'st',setToServerValue:'REQUEST_TIME'}]}})});
+    chunk.forEach(function(it){var p=sy.pend[it.id];if(p&&p.u===it.u&&p.j===it.j&&p.d===it.d)delete sy.pend[it.id]});
+    saveSync();
+  }
+}
+
+/* --- apply a record that came from the server --- */
+function applyDoc(doc){
+  var p=sy.pend[doc.id];
+  if(p){if(p.u>doc.u||(p.u===doc.u&&p.j===doc.j&&p.d===doc.d)){if(p.u===doc.u)delete sy.pend[doc.id];return false}delete sy.pend[doc.id]}
+  db.cu=db.cu||{};
+  if(doc.id==='cfg_names'){
+    if((db.cu.cfg_names||0)>=doc.u)return false;
+    try{var n=JSON.parse(doc.j);[1,2].forEach(function(k){if(typeof n[k]==='string'&&n[k])db.names[k]=n[k]})}catch(e){return false}
+    db.cu.cfg_names=doc.u;return true;
+  }
+  if(doc.id.indexOf('cfg_p_')===0){
+    if((db.cu[doc.id]||0)>=doc.u)return false;
+    var o;try{o=JSON.parse(doc.j)}catch(e){o=null}
+    if(!o||(o.box!==1&&o.box!==2)||typeof o.name!=='string'||!o.name)return false;
+    db.cu[doc.id]=doc.u;
+    var lst=db.projects[o.box],at=lst.indexOf(o.name);
+    if(doc.d){if(at>=0)lst.splice(at,1)}else if(at<0)lst.push(o.name);
+    return true;
+  }
+  var i=db.entries.findIndex(function(x){return x.id===doc.id});
+  if(doc.d){if(i<0)return false;if((db.entries[i].u||0)>doc.u)return false;db.entries.splice(i,1);return true}
+  var e;try{e=JSON.parse(doc.j)}catch(x){return false}
+  if(!validEntry(e))return false;
+  e=cleanEntry(e);e.id=doc.id;e.u=doc.u;
+  if(i>=0){if((db.entries[i].u||0)>=doc.u)return false;db.entries[i]=e}else db.entries.push(e);
+  return true;
+}
+function applyDocs(docs){
+  var changed=false;
+  docs.forEach(function(d){if(applyDoc(d))changed=true;var t=Date.parse(d.st);if(isFinite(t)&&t>(sy.last||0))sy.last=t});
+  return changed;
+}
+function sinceOf(last){return last?new Date(last-120000).toISOString():null}
+
+/* --- one sync round: download first, then upload what is waiting --- */
+async function syncNow(manual){
+  if(!sy.joined)return;
+  if(syBusy){syAgain=true;return}
+  syBusy=true;syState.st='busy';showSync();
+  try{
+    var docs=await pullDocs(sy.code,sinceOf(sy.last));
+    var changed=applyDocs(docs);
+    if(changed){fixDb();save()}
+    saveSync();
+    var items=Object.keys(sy.pend).map(function(id){var p=sy.pend[id];return {id:id,j:p.j,u:p.u,d:p.d}});
+    if(items.length)await pushDocs(sy.code,items);
+    syState={st:'ok',msg:'',at:Date.now()};
+    if(changed)refreshView();
+    if(manual)toast('تمت المزامنة');
+  }catch(e){
+    syState={st:e.kind||'err',msg:e.message||String(e),at:syState.at};
+    if(manual)toast(syText());
+  }finally{
+    syBusy=false;showSync();
+    if(syAgain){syAgain=false;setTimeout(function(){syncNow(false)},500)}
+  }
+}
+function syncSoon(){if(!sy.joined)return;clearTimeout(syTimer);syTimer=setTimeout(function(){syncNow(false)},1200)}
+function startSync(){
+  setInterval(function(){if(sy.joined&&document.visibilityState==='visible')syncNow(false)},60000);
+  document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')syncSoon()});
+  window.addEventListener('online',syncSoon);
+  if(sy.joined)setTimeout(function(){syncNow(false)},800);
+}
+function hhmm(t){var d=new Date(t);return pad(d.getHours())+':'+pad(d.getMinutes())}
+function syText(){
+  var n=pendCount(),w=n?' ('+n+' بانتظار الرفع)':'';
+  switch(syState.st){
+    case 'ok':return n?'⏳ '+n+' حركة بانتظار الرفع':'✓ متزامن مع السيرفر'+(syState.at?' · '+hhmm(syState.at):'');
+    case 'busy':return '⟳ جارٍ المزامنة...';
+    case 'offline':return '📴 بدون إنترنت، الحفظ على الجهاز'+w;
+    case 'denied':return '⚠ السيرفر يرفض الدخول: قواعد الأمان غير ملصوقة أو الرمز خطأ'+w;
+    case 'wait':return '⟳ بانتظار المزامنة'+w;
+    default:return '⚠ تعذرت المزامنة: '+syState.msg+w;
+  }
+}
+function syncLine(){return sy.joined?'<div id="syl" class="lbl" style="margin:8px 0 0;text-align:center">'+esc(syText())+'</div>':''}
+function showSync(){var a=$('syl');if(a)a.textContent=syText();var b=$('sys');if(b)b.textContent=syText()}
+function refreshView(){
+  if(sheetOpen||viewerOpen){needRefresh=true;return}
+  needRefresh=false;
+  var ae=document.activeElement;
+  if(ui.tab==='set'&&ae&&/INPUT|SELECT/.test(ae.tagName)){needRefresh=true;return}
+  var y=window.scrollY;render();window.scrollTo(0,y);
+}
+function serverCard(){
+  var h='<div class="card"><h4>السيرفر (تلفون المشتريات وجهاز الإدارة)</h4>';
+  if(sy.joined){
+    h+='<div class="lbl">رمز المشروع: <b id="s_cv" style="direction:ltr;display:inline-block">'+esc(maskCode(sy.code))+'</b> <button class="sm" id="sshow">إظهار</button></div>';
+    h+='<div id="sys" style="font-weight:600;margin:8px 0">'+esc(syText())+'</div>';
+    h+='<div class="lbl">كل حركة تنحفظ على الجهاز أولاً، وتطلع على السيرفر لما يكون في إنترنت. الجهاز الثاني يدخل بنفس الرمز.</div>';
+    h+='<div class="row"><button class="btn pri" id="snow">مزامنة الآن</button><button class="btn" id="soff">فصل هذا الجهاز</button></div>';
+  }else{
+    h+='<div class="lbl">اكتب رمز المشروع نفسه على تلفون المشتريات وعلى جهاز الإدارة، فيشتغلان على نفس البيانات. الرمز هو مكان البيانات على السيرفر، فمن لا يعرفه لا يصل لشيء. اجعله طويلاً (12 خانة أو أكثر) وفيه حروف إنجليزية وأرقام، وانتبه للحروف الكبيرة والصغيرة.</div>';
+    h+='<input id="s_code" autocomplete="off" autocapitalize="off" spellcheck="false" dir="ltr" placeholder="رمز المشروع" style="margin-top:8px;text-align:center;font-size:18px">';
+    h+='<div class="row"><button class="btn pri" id="sjoin">ربط بالسيرفر</button><button class="btn" id="sgen">اقتراح رمز</button></div>';
+    h+='<div class="lbl" style="margin-top:8px">اربط تلفون المشتريات أولاً حتى تطلع بياناته الحالية على السيرفر، وبعدها جهاز الإدارة.</div>';
+  }
+  return h+'</div>';
+}
+async function joinServer(code){
+  if(!validCode(code))return toast('الرمز لازم يكون 12 خانة أو أكثر، حروف إنجليزية وأرقام معاً، بدون فراغات');
+  if(syBusy)return;
+  syBusy=true;toast('جارٍ الاتصال بالسيرفر...');
+  var docs;
+  try{docs=await pullDocs(code,null)}
+  catch(e){syBusy=false;return toast(e.kind==='offline'?'لا يوجد إنترنت. اتصل وجرّب مرة ثانية':e.kind==='denied'?'السيرفر رفض الدخول. الصق قواعد الأمان في Firebase أولاً':'تعذر الاتصال: '+e.message)}
+  syBusy=false;
+  var server={};docs.forEach(function(d){server[d.id]=d});
+  var serverEntries=docs.filter(function(d){return d.id.indexOf('cfg_')!==0&&!d.d}).length;
+  var localOnly=db.entries.filter(function(e){return !server[e.id]});
+  var keepLocal=true;
+  if(!docs.length){
+    if(db.entries.length&&!(await confirmBox('السيرفر فاضي. سيتم رفع كل بيانات هذا الجهاز ('+db.entries.length+' حركة) عليه، ويصير هذا الرمز هو مكانها. متابعة؟','رفع وربط',false)))return;
+  }else if(localOnly.length){
+    keepLocal=await confirmBox('على السيرفر '+serverEntries+' حركة، وعلى هذا الجهاز '+localOnly.length+' حركة غير موجودة عليه. رفعها ودمجها مع السيرفر؟','رفع ودمج',false);
+    if(!keepLocal&&!(await confirmBox('إذن تُشال حركات هذا الجهاز ('+localOnly.length+') وتُستعمل بيانات السيرفر فقط. تبقى نسخة منها محفوظة على الجهاز. متابعة؟','نعم، بيانات السيرفر فقط',true)))return;
+  }else if(!(await confirmBox('على السيرفر '+serverEntries+' حركة. ربط هذا الجهاز بهذا الرمز؟','ربط',false)))return;
+  lsSet(KEY_PREV,JSON.stringify(db));
+  sy={code:code,joined:true,last:0,pend:{},rt:sy.rt};
+  db.cu=db.cu||{};
+  if(!keepLocal){
+    db.entries=[];db.projects={1:[],2:[]};db.cu={};
+  }else{
+    localOnly.forEach(function(e){if(!e.u)e.u=e.ts||Date.now();queueEntry(e,true)});
+    [1,2].forEach(function(k){db.projects[k].forEach(function(nm){var id=projDocId(k,nm);if(!server[id]){db.cu[id]=Date.now();queue(id,JSON.stringify({box:k,name:nm}),db.cu[id],false,true)}})});
+    if(!server.cfg_names){db.cu.cfg_names=Date.now();queue('cfg_names',JSON.stringify(db.names),db.cu.cfg_names,false,true)}
+  }
+  applyDocs(docs);fixDb();save();saveSync();
+  syState={st:'wait',msg:'',at:0};
+  render();toast('تم الربط');
+  syncNow(false);
+}
+async function disconnectServer(){
+  var n=pendCount();
+  if(!(await confirmBox((n?'في '+n+' حركة لم تُرفع بعد وستبقى على هذا الجهاز فقط. ':'')+'فصل هذا الجهاز عن السيرفر؟ البيانات تبقى على الجهاز، والجهاز الثاني لا يتأثر.','فصل',true)))return;
+  sy={code:'',joined:false,last:0,pend:{},rt:sy.rt};saveSync();syState={st:'off',msg:'',at:0};render();toast('تم الفصل');
+}
+
 /* ---------- events ---------- */
 document.addEventListener('click',function(ev){
   var t=ev.target;
-  var el=t.closest?t.closest('[data-tab],[data-add],[data-eid],[data-w],[data-rt],#dprev,#dnext,#wback,#wview,#wpdf,#wprint,#rview,#rpdf,#rprint,#vclose,#vzoom,#vprint,#vpdf,#applyupd,#chkupd,#bk,#bnsave,#padd,[data-pdel],#rs,#wipe'):null;
+  var el=t.closest?t.closest('[data-tab],[data-add],[data-eid],[data-w],[data-rt],#dprev,#dnext,#wback,#wview,#wpdf,#wprint,#rview,#rpdf,#rprint,#vclose,#vzoom,#vprint,#vpdf,#applyupd,#chkupd,#bk,#bnsave,#padd,[data-pdel],#rs,#wipe,#sjoin,#sgen,#snow,#soff,#sshow'):null;
   if(!el)return;
   if(el.dataset.tab){
     if(el.dataset.box){var nb=Number(el.dataset.box);if(nb!==ui.box){ui.box=nb;lsSet('mcb_box',String(nb));ui.proj='';ui.rpt.proj='';ui.rpt.worker=''}}
@@ -709,17 +956,22 @@ document.addEventListener('click',function(ev){
     var n1=clean($('bn1').value),n2=clean($('bn2').value);
     if(!n1||!n2)return toast('اكتب اسم لكل صندوق');
     if(n1===n2)return toast('اسما الصندوقين متشابهان');
-    db.names[1]=n1;db.names[2]=n2;if(save()){render();toast('تم الحفظ')}return}
+    db.names[1]=n1;db.names[2]=n2;if(save()){queueNames();render();toast('تم الحفظ')}return}
   if(el.id==='padd'){
     var nm=clean($('p_new').value);if(!nm)return toast('اكتب اسم المشروع');
     if(projectNames().indexOf(nm)>=0)return toast('هذا المشروع موجود');
-    db.projects[ui.box].push(nm);if(save()){renderSettings();toast('تمت الإضافة')}return}
+    db.projects[ui.box].push(nm);if(save()){queueProject(ui.box,nm,false);renderSettings();toast('تمت الإضافة')}return}
   if(el.dataset.pdel!==undefined){
     var pd=el.dataset.pdel;
     if(EN().some(function(x){return x.project===pd}))return toast('المشروع مستخدم في حركات مسجلة ولا يمكن حذفه');
-    db.projects[ui.box]=db.projects[ui.box].filter(function(x){return x!==pd});if(save())renderSettings();return}
+    db.projects[ui.box]=db.projects[ui.box].filter(function(x){return x!==pd});if(save()){queueProject(ui.box,pd,true);renderSettings()}return}
+  if(el.id==='sgen'){$('s_code').value=genCode();return}
+  if(el.id==='sjoin'){joinServer(clean($('s_code').value).replace(/\s/g,''));return}
+  if(el.id==='snow'){syncNow(true);return}
+  if(el.id==='sshow'){var sc=$('s_cv');if(sc)sc.textContent=sc.textContent===sy.code?maskCode(sy.code):sy.code;return}
+  if(el.id==='soff'){disconnectServer();return}
   if(el.dataset.add){openForm(el.dataset.add,null,el.dataset.worker);return}
-  if(el.dataset.eid){var e=db.entries.find(function(x){return x.id===Number(el.dataset.eid)});if(e)openForm(e.type,e);return}
+  if(el.dataset.eid){var e=db.entries.find(function(x){return x.id===el.dataset.eid});if(e)openForm(e.type,e);return}
   if(el.dataset.w){openWorker(el.dataset.w);return}
   if(el.dataset.rt){ui.rpt.type=el.dataset.rt;renderReports();return}
   switch(el.id){
@@ -774,6 +1026,7 @@ if('serviceWorker' in navigator&&!isNative()&&/^https?:$/.test(location.protocol
 load();
 render();
 lsSet(KEY_BOOT,'ok');
+startSync();
 if(isNative()){
   setTimeout(function(){checkUpdate(false)},3000);
   document.addEventListener('visibilitychange',function(){
