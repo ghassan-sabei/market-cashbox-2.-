@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f766e">
-<meta name="app-version" content="10">
+<meta name="app-version" content="11">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <title>صندوق المشتريات</title>
@@ -951,11 +951,15 @@ function serverCard(){
   if(sy.joined){
     h+='<div class="lbl">رمز المشروع: <b id="s_cv" style="direction:ltr;display:inline-block">'+esc(maskCode(sy.code))+'</b> <button class="sm" id="sshow">إظهار</button></div>';
     h+='<div id="sys" style="font-weight:600;margin:8px 0">'+esc(syText())+'</div>';
-    if(syState.st==='denied'){
-      h+='<div class="lbl">السيرفر ما عاد يقبل الرمز المحفوظ على هذا الجهاز. اكتب الرمز الجديد، والبيانات ما بتتحرّك.</div>';
-      h+=codeInput('الرمز الجديد')+'<div class="row"><button class="btn pri" id="srekey">تحديث الرمز</button></div>';
-    }else h+='<div class="lbl">كل حركة تنحفظ على الجهاز أولاً، وتطلع على السيرفر لما يكون في إنترنت. الجهاز الثاني يدخل بنفس الرمز.</div>';
-    h+='<div class="row"><button class="btn pri" id="snow">مزامنة الآن</button><button class="btn" id="soff">فصل هذا الجهاز</button></div>';
+    var denied=syState.st==='denied';
+    if(denied)h+='<div class="lbl">السيرفر ما عاد يقبل الرمز المحفوظ على هذا الجهاز. اكتب الرمز الجديد، والبيانات ما بتتحرّك.</div>';
+    else h+='<div class="lbl">كل حركة تنحفظ على الجهاز أولاً، وتطلع على السيرفر لما يكون في إنترنت. الجهاز الثاني يدخل بنفس الرمز.</div>';
+    if(denied||ui.chg){
+      h+='<div class="lbl" style="margin-top:10px">اكتب الرمز الجديد نفسه المكتوب على Firebase (config / access / key). إذا كان غلط، ما بيتغيّر شي.</div>';
+      h+=codeInput('الرمز الجديد')+'<div class="row"><button class="btn pri" id="srekey">حفظ الرمز الجديد</button>'+(denied?'':'<button class="btn" id="schg">إلغاء</button>')+'</div>';
+    }
+    h+='<div class="row"><button class="btn pri" id="snow">مزامنة الآن</button>'+(denied||ui.chg?'':'<button class="btn" id="schg">تغيير الرمز</button>')+'</div>';
+    h+='<div class="row"><button class="btn" id="soff">فصل هذا الجهاز</button></div>';
   }else{
     h+='<div class="lbl">اكتب رمز المشروع نفسه المكتوب على Firebase (config / access / key). تلفون المشتريات وجهاز الإدارة يدخلان بنفس الرمز ويشتغلان على نفس البيانات. إذا تغيّر الرمز على Firebase، كل جهاز ما معه الرمز الجديد بينقفل عليه.</div>';
     h+=codeInput('رمز المشروع');
@@ -972,7 +976,7 @@ async function rekey(code){
   if(syBusy)return;
   syBusy=true;
   try{await register(code)}catch(e){syBusy=false;return joinErr(codeErrText(e))}
-  syBusy=false;sy.code=code;saveSync();toast('تم تحديث الرمز');syState={st:'wait',msg:'',at:0};render();syncNow(false);
+  syBusy=false;sy.code=code;ui.chg=false;saveSync();toast('تم تحديث الرمز');syState={st:'wait',msg:'',at:0};render();syncNow(false);
 }
 async function joinServer(code){
   if(!validCode(code))return joinErr('الرمز لازم يكون 8 خانات أو أكثر، بدون فراغات');
@@ -1016,7 +1020,7 @@ async function disconnectServer(){
 /* ---------- events ---------- */
 document.addEventListener('click',function(ev){
   var t=ev.target;
-  var el=t.closest?t.closest('[data-tab],[data-add],[data-eid],[data-w],[data-rt],#dprev,#dnext,#wback,#wview,#wpdf,#wprint,#rview,#rpdf,#rprint,#vclose,#vzoom,#vprint,#vpdf,#applyupd,#chkupd,#bk,#bnsave,#padd,[data-pdel],#rs,#wipe,#sjoin,#sgen,#snow,#soff,#sshow,#srekey'):null;
+  var el=t.closest?t.closest('[data-tab],[data-add],[data-eid],[data-w],[data-rt],#dprev,#dnext,#wback,#wview,#wpdf,#wprint,#rview,#rpdf,#rprint,#vclose,#vzoom,#vprint,#vpdf,#applyupd,#chkupd,#bk,#bnsave,#padd,[data-pdel],#rs,#wipe,#sjoin,#sgen,#snow,#soff,#sshow,#srekey,#schg'):null;
   if(!el)return;
   if(el.dataset.tab){
     if(el.dataset.box){var nb=Number(el.dataset.box);if(nb!==ui.box){ui.box=nb;lsSet('mcb_box',String(nb));ui.proj='';ui.rpt.proj='';ui.rpt.worker=''}}
@@ -1037,6 +1041,7 @@ document.addEventListener('click',function(ev){
   if(el.id==='sgen'){$('s_code').value=genCode();return}
   if(el.id==='sjoin'){joinServer(clean($('s_code').value).replace(/\s/g,''));return}
   if(el.id==='snow'){syncNow(true);return}
+  if(el.id==='schg'){ui.chg=!ui.chg;renderSettings();if(ui.chg){var sc2=$('s_code');if(sc2)sc2.focus()}return}
   if(el.id==='srekey'){rekey(clean($('s_code').value).replace(/\s/g,''));return}
   if(el.id==='sshow'){var sc=$('s_cv');if(sc)sc.textContent=sc.textContent===sy.code?maskCode(sy.code):sy.code;return}
   if(el.id==='soff'){disconnectServer();return}
