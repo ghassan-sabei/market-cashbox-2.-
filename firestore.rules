@@ -1,14 +1,20 @@
 rules_version = '2';
 // قواعد الأمان لصندوق المشتريات (سيرفر market-cashbox).
 // تنلصق في Firebase: Firestore Database > Rules > Publish.
-// - البيانات تحت b/{رمز المشروع}/e. ما في ولا قاعدة بتسمح بقراءة قائمة الرموز،
-//   فاللي ما بيعرف الرمز ما بيلاقي شي.
+// - البيانات تحت b/{رمز المشروع}/e.
+// - الرمز لازم يكون مسجّل بالمجموعة ok (مستند اسمه نفس الرمز). هالمجموعة
+//   بتنضاف بإيدك من صفحة Firebase بس، والبرنامج ما بيقدر يقراها ولا يكتب فيها.
+//   أي رمز مش بالقائمة مرفوض، لا قراءة ولا كتابة.
+// - ما في ولا قاعدة بتسمح بقراءة قائمة الرموز.
 // - تلفون المشتريات وجهاز الإدارة نفس الصلاحيات: قراءة وإضافة وتعديل.
 // - ما حدا بيقدر يمسح سجل من السيرفر. الحذف من البرنامج بيعلّم السجل كمحذوف.
 service cloud.firestore {
   match /databases/{database}/documents {
     match /b/{code}/e/{id} {
-      function codeOk() { return code.matches('^[A-Za-z0-9]{12,40}$'); }
+      function codeOk() {
+        return code.matches('^[A-Za-z0-9]{12,40}$')
+          && exists(/databases/$(database)/documents/ok/$(code));
+      }
       function shapeOk() {
         let d = request.resource.data;
         return d.keys().hasOnly(['j', 'u', 'd', 'st'])

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f766e">
-<meta name="app-version" content="8">
+<meta name="app-version" content="9">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <title>صندوق المشتريات</title>
@@ -876,7 +876,7 @@ function syText(){
     case 'ok':return n?'⏳ '+n+' حركة بانتظار الرفع':'✓ متزامن مع السيرفر'+(syState.at?' · '+hhmm(syState.at):'');
     case 'busy':return '⟳ جارٍ المزامنة...';
     case 'offline':return '📴 بدون إنترنت، الحفظ على الجهاز'+w;
-    case 'denied':return '⚠ السيرفر يرفض الدخول: قواعد الأمان غير ملصوقة أو الرمز خطأ'+w;
+    case 'denied':return '⚠ السيرفر رفض هذا الرمز: مش موجود بقائمة الرموز المسموحة (ok) على Firebase. الحركات محفوظة على الجهاز'+w;
     case 'wait':return '⟳ بانتظار المزامنة'+w;
     default:return '⚠ تعذرت المزامنة: '+syState.msg+w;
   }
@@ -900,18 +900,20 @@ function serverCard(){
   }else{
     h+='<div class="lbl">اكتب رمز المشروع نفسه على تلفون المشتريات وعلى جهاز الإدارة، فيشتغلان على نفس البيانات. الرمز هو مكان البيانات على السيرفر، فمن لا يعرفه لا يصل لشيء. اجعله طويلاً (12 خانة أو أكثر) وفيه حروف إنجليزية وأرقام، وانتبه للحروف الكبيرة والصغيرة.</div>';
     h+='<input id="s_code" autocomplete="off" autocapitalize="off" spellcheck="false" dir="ltr" placeholder="رمز المشروع" style="margin-top:8px;text-align:center;font-size:18px">';
+    h+='<div class="err" id="s_err"></div>';
     h+='<div class="row"><button class="btn pri" id="sjoin">ربط بالسيرفر</button><button class="btn" id="sgen">اقتراح رمز</button></div>';
     h+='<div class="lbl" style="margin-top:8px">اربط تلفون المشتريات أولاً حتى تطلع بياناته الحالية على السيرفر، وبعدها جهاز الإدارة.</div>';
   }
   return h+'</div>';
 }
+function joinErr(m){var x=$('s_err');if(x)x.textContent=m;toast(m.length>60?'تعذر الربط':m)}
 async function joinServer(code){
-  if(!validCode(code))return toast('الرمز لازم يكون 12 خانة أو أكثر، حروف إنجليزية وأرقام معاً، بدون فراغات');
+  if(!validCode(code))return joinErr('الرمز لازم يكون 12 خانة أو أكثر، حروف إنجليزية وأرقام معاً، بدون فراغات');
   if(syBusy)return;
   syBusy=true;toast('جارٍ الاتصال بالسيرفر...');
   var docs;
   try{docs=await pullDocs(code,null)}
-  catch(e){syBusy=false;return toast(e.kind==='offline'?'لا يوجد إنترنت. اتصل وجرّب مرة ثانية':e.kind==='denied'?'السيرفر رفض الدخول. الصق قواعد الأمان في Firebase أولاً':'تعذر الاتصال: '+e.message)}
+  catch(e){syBusy=false;return joinErr(e.kind==='offline'?'لا يوجد إنترنت. اتصل وجرّب مرة ثانية':e.kind==='denied'?'السيرفر رفض هذا الرمز لأنه مش موجود بقائمة الرموز المسموحة. ضيف الرمز بصفحة Firebase (المجموعة ok) وجرّب مرة ثانية، وانتبه للحروف الكبيرة والصغيرة.':'تعذر الاتصال: '+e.message)}
   syBusy=false;
   var server={};docs.forEach(function(d){server[d.id]=d});
   var serverEntries=docs.filter(function(d){return d.id.indexOf('cfg_')!==0&&!d.d}).length;
