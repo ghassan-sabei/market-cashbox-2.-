@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f766e">
-<meta name="app-version" content="9">
+<meta name="app-version" content="10">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <title>صندوق المشتريات</title>
@@ -716,22 +716,31 @@ function doRestore(file){
 
 /* ---------- server sync (Firebase project market-cashbox) ----------
    Plain REST calls (no Firebase library), so the whole app still updates in-app as one file.
-   Data path: b/{project code}/e/{id}. Without the code nothing can be found: the rules allow
-   no listing above the code. Every record has its own id; each device saves locally first and
-   uploads when online. Same record edited on two devices: the later edit (u) wins.
-   Deleted records stay on the server as {d:true} so the delete reaches the other device. */
+   Data lives at one fixed place: e/{id}. The access code is NOT the data place: it is kept in
+   config/access (field key), set by hand in the Firebase console, and no device can read it.
+   A device that types the code registers itself as devices/{its id} with the code it typed;
+   the rules accept that only if it equals config/access.key, and give data only to devices
+   whose saved code still equals it. Changing the code in the console locks out every device
+   until the new code is typed on it; the data never moves.
+   Each device saves locally first and uploads when online. Same record edited on two devices:
+   the later edit (u) wins. Deleted records stay on the server as {d:true}.
+   Versions 8-9 kept the data under b/{code}/e; on the first sync with the new scheme each
+   device copies what it has there (and its own records) to e/ once. */
 var FB_KEY='AIzaSyAPW6lbksLsDn2rA37WFoMRmdBMfoprwrQ',FB_PROJ='market-cashbox';
 var FS_DB='projects/'+FB_PROJ+'/databases/(default)/documents';
 var FS_URL='https://firestore.googleapis.com/v1/'+FS_DB;
 var KEY_SYNC='mcb_sync';
 var sy=loadSync();
 var syState={st:sy.joined?'wait':'off',msg:'',at:0},syBusy=false,syAgain=false,syTimer=null,fbTok=null,fbTokExp=0;
-function loadSync(){var o=null;try{o=JSON.parse(lsGet(KEY_SYNC)||'null')}catch(e){}o=o||{};return {code:o.code||'',joined:!!o.joined&&!!o.code,last:Number(o.last)||0,pend:o.pend&&typeof o.pend==='object'?o.pend:{},rt:o.rt||''}}
+function loadSync(){var o=null;try{o=JSON.parse(lsGet(KEY_SYNC)||'null')}catch(e){}o=o||{};
+  var r={code:o.code||'',joined:!!o.joined&&!!o.code,v:o.v===2?2:1,old:o.old||'',last:Number(o.last)||0,pend:o.pend&&typeof o.pend==='object'?o.pend:{},rt:o.rt||'',uid:o.uid||''};
+  if(r.joined&&r.v!==2&&!r.old){r.old=r.code;r.last=0}   /* joined with v8/v9: data still at b/{code} */
+  return r}
 function saveSync(){try{localStorage.setItem(KEY_SYNC,JSON.stringify(sy))}catch(e){toast('تعذر حفظ بيانات المزامنة: الذاكرة ممتلئة')}}
 function pendCount(){return Object.keys(sy.pend).length}
-function validCode(c){return /^[A-Za-z0-9]{12,40}$/.test(c)&&/[A-Za-z]/.test(c)&&/[0-9]/.test(c)}
+function validCode(c){return c.length>=8&&c.length<=200&&!/\s/.test(c)}
 function genCode(){var a='abcdefghjkmnpqrstuvwxyz23456789',r=new Uint32Array(16),s='';crypto.getRandomValues(r);for(var i=0;i<16;i++)s+=a[r[i]%a.length];if(!/[0-9]/.test(s))s=s.slice(0,15)+'7';if(!/[a-z]/.test(s))s='k'+s.slice(1);return s}
-function maskCode(c){return c.slice(0,3)+'••••••'+c.slice(-2)}
+function maskCode(c){return c.length>6?c.slice(0,3)+'••••••'+c.slice(-2):'••••••'}
 function hexOf(str){return Array.prototype.map.call(new TextEncoder().encode(str),function(b){return (b<16?'0':'')+b.toString(16)}).join('')}
 function projDocId(box,name){return 'cfg_p_'+box+'_'+hexOf(name)}
 
@@ -762,12 +771,13 @@ async function token(){
   if(sy.rt){
     try{
       var d=await req('https://securetoken.googleapis.com/v1/token?key='+FB_KEY,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'grant_type=refresh_token&refresh_token='+encodeURIComponent(sy.rt)});
-      fbTok=d.id_token;fbTokExp=Date.now()+(parseInt(d.expires_in,10)||3600)*1000;if(d.refresh_token&&d.refresh_token!==sy.rt){sy.rt=d.refresh_token;saveSync()}
+      fbTok=d.id_token;fbTokExp=Date.now()+(parseInt(d.expires_in,10)||3600)*1000;
+      if((d.refresh_token&&d.refresh_token!==sy.rt)||(d.user_id&&d.user_id!==sy.uid)){sy.rt=d.refresh_token||sy.rt;sy.uid=d.user_id||sy.uid;saveSync()}
       return fbTok;
     }catch(e){if(e.kind==='offline')throw e;sy.rt=''}
   }
   var u=await req('https://identitytoolkit.googleapis.com/v1/accounts:signUp?key='+FB_KEY,{method:'POST',headers:{'Content-Type':'application/json'},body:'{"returnSecureToken":true}'});
-  fbTok=u.idToken;fbTokExp=Date.now()+(parseInt(u.expiresIn,10)||3600)*1000;sy.rt=u.refreshToken;saveSync();
+  fbTok=u.idToken;fbTokExp=Date.now()+(parseInt(u.expiresIn,10)||3600)*1000;sy.rt=u.refreshToken;sy.uid=u.localId;saveSync();
   return fbTok;
 }
 async function api(url,body){
@@ -775,18 +785,26 @@ async function api(url,body){
   try{return await req(url,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+t},body:JSON.stringify(body)})}
   catch(e){if(e.kind!=='auth')throw e;fbTok=null;t=await token();return req(url,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+t},body:JSON.stringify(body)})}
 }
+/* register this device with the code it typed; the server refuses a wrong code */
+async function register(code){
+  await token();
+  await api(FS_URL+':commit',{writes:[{update:{name:FS_DB+'/devices/'+sy.uid,fields:{key:{stringValue:code}}},updateTransforms:[{fieldPath:'at',setToServerValue:'REQUEST_TIME'}]}]});
+}
 function parseDoc(doc){
   var f=doc.fields||{};
   return {id:doc.name.split('/').pop(),j:f.j&&f.j.stringValue||'',u:Number(f.u&&f.u.integerValue)||0,d:!!(f.d&&f.d.booleanValue),st:f.st&&f.st.timestampValue||''};
 }
+/* where the records live: the fixed place e/, or the old place b/{code}/e */
+function placeNew(){return {url:FS_URL+':runQuery',name:FS_DB+'/e/'}}
+function placeOld(code){return {url:FS_URL+'/b/'+code+':runQuery',name:FS_DB+'/b/'+code+'/e/'}}
 /* all records changed since `since` (ISO time), in pages, ordered by server time */
-async function pullDocs(code,since){
+async function pullDocs(place,since){
   var out=[],cur=null;
   for(var guard=0;guard<200;guard++){
     var q={from:[{collectionId:'e'}],orderBy:[{field:{fieldPath:'st'},direction:'ASCENDING'},{field:{fieldPath:'__name__'},direction:'ASCENDING'}],limit:500};
     if(since)q.where={fieldFilter:{field:{fieldPath:'st'},op:'GREATER_THAN_OR_EQUAL',value:{timestampValue:since}}};
-    if(cur)q.startAt={values:[{timestampValue:cur.st},{referenceValue:FS_DB+'/b/'+code+'/e/'+cur.id}],before:false};
-    var res=await api(FS_URL+'/b/'+code+':runQuery',{structuredQuery:q});
+    if(cur)q.startAt={values:[{timestampValue:cur.st},{referenceValue:place.name+cur.id}],before:false};
+    var res=await api(place.url,{structuredQuery:q});
     var docs=(res||[]).filter(function(x){return x.document}).map(function(x){return parseDoc(x.document)});
     out=out.concat(docs);
     if(docs.length<500)break;
@@ -794,16 +812,18 @@ async function pullDocs(code,since){
   }
   return out;
 }
-async function pushDocs(code,items){
+async function pushDocs(items){
+  var base=placeNew().name;
   for(var i=0;i<items.length;i+=400){
     var chunk=items.slice(i,i+400);
     await api(FS_URL+':commit',{writes:chunk.map(function(it){return {
-      update:{name:FS_DB+'/b/'+code+'/e/'+it.id,fields:{j:{stringValue:it.j},u:{integerValue:String(it.u)},d:{booleanValue:!!it.d}}},
+      update:{name:base+it.id,fields:{j:{stringValue:it.j},u:{integerValue:String(it.u)},d:{booleanValue:!!it.d}}},
       updateTransforms:[{fieldPath:'st',setToServerValue:'REQUEST_TIME'}]}})});
     chunk.forEach(function(it){var p=sy.pend[it.id];if(p&&p.u===it.u&&p.j===it.j&&p.d===it.d)delete sy.pend[it.id]});
     saveSync();
   }
 }
+function pendItems(){return Object.keys(sy.pend).map(function(id){var p=sy.pend[id];return {id:id,j:p.j,u:p.u,d:p.d}})}
 
 /* --- apply a record that came from the server --- */
 function applyDoc(doc){
@@ -839,23 +859,58 @@ function applyDocs(docs){
 }
 function sinceOf(last){return last?new Date(last-120000).toISOString():null}
 
+/* --- one-time copy from the old place b/{code}/e (versions 8-9) to the fixed place e/ --- */
+async function migrateOld(){
+  var oldDocs=[];
+  try{oldDocs=await pullDocs(placeOld(sy.old),null)}catch(e){if(e.kind!=='denied')throw e}
+  applyDocs(oldDocs);
+  sy.last=0;
+  var newDocs=await pullDocs(placeNew(),null);
+  applyDocs(newDocs);fixDb();save();
+  var items={};
+  oldDocs.forEach(function(d){items[d.id]={id:d.id,j:d.j,u:d.u,d:d.d}});
+  pendItems().forEach(function(it){items[it.id]=it});
+  db.entries.forEach(function(e){if(!items[e.id]){if(!e.u)e.u=e.ts||1;items[e.id]={id:e.id,j:entryJson(e),u:e.u,d:false}}});
+  db.cu=db.cu||{};
+  [1,2].forEach(function(k){db.projects[k].forEach(function(nm){var id=projDocId(k,nm);if(!items[id]){if(!db.cu[id])db.cu[id]=1;items[id]={id:id,j:JSON.stringify({box:k,name:nm}),u:db.cu[id],d:false}}})});
+  if(!items.cfg_names){if(!db.cu.cfg_names)db.cu.cfg_names=1;items.cfg_names={id:'cfg_names',j:JSON.stringify(db.names),u:db.cu.cfg_names,d:false}}
+  var onServer={};newDocs.forEach(function(d){onServer[d.id]=d});
+  var send=Object.keys(items).map(function(k){return items[k]}).filter(function(it){return !onServer[it.id]||onServer[it.id].u<it.u});
+  save();
+  await pushDocs(send);
+  sy.v=2;sy.old='';saveSync();
+}
+
 /* --- one sync round: download first, then upload what is waiting --- */
+async function syncRound(){
+  if(sy.v!==2)return migrateOld();
+  var docs=await pullDocs(placeNew(),sinceOf(sy.last));
+  var changed=applyDocs(docs);
+  if(changed){fixDb();save()}
+  saveSync();
+  var items=pendItems();
+  if(items.length)await pushDocs(items);
+  return changed;
+}
 async function syncNow(manual){
   if(!sy.joined)return;
   if(syBusy){syAgain=true;return}
   syBusy=true;syState.st='busy';showSync();
   try{
-    var docs=await pullDocs(sy.code,sinceOf(sy.last));
-    var changed=applyDocs(docs);
-    if(changed){fixDb();save()}
-    saveSync();
-    var items=Object.keys(sy.pend).map(function(id){var p=sy.pend[id];return {id:id,j:p.j,u:p.u,d:p.d}});
-    if(items.length)await pushDocs(sy.code,items);
+    var changed;
+    try{changed=await syncRound()}
+    catch(e){
+      if(e.kind!=='denied')throw e;
+      /* this device is not registered yet (new install of the sign-in) or the code changed: try the saved code once */
+      await register(sy.code);
+      changed=await syncRound();
+    }
     syState={st:'ok',msg:'',at:Date.now()};
-    if(changed)refreshView();
+    refreshView();
     if(manual)toast('تمت المزامنة');
   }catch(e){
     syState={st:e.kind||'err',msg:e.message||String(e),at:syState.at};
+    if(syState.st==='denied'&&ui.tab==='set'&&!sheetOpen)refreshView();
     if(manual)toast(syText());
   }finally{
     syBusy=false;showSync();
@@ -876,7 +931,7 @@ function syText(){
     case 'ok':return n?'⏳ '+n+' حركة بانتظار الرفع':'✓ متزامن مع السيرفر'+(syState.at?' · '+hhmm(syState.at):'');
     case 'busy':return '⟳ جارٍ المزامنة...';
     case 'offline':return '📴 بدون إنترنت، الحفظ على الجهاز'+w;
-    case 'denied':return '⚠ السيرفر رفض هذا الرمز: مش موجود بقائمة الرموز المسموحة (ok) على Firebase. الحركات محفوظة على الجهاز'+w;
+    case 'denied':return '⚠ رمز المشروع تغيّر أو غلط. اكتب الرمز الجديد من الإعدادات. الحركات محفوظة على الجهاز'+w;
     case 'wait':return '⟳ بانتظار المزامنة'+w;
     default:return '⚠ تعذرت المزامنة: '+syState.msg+w;
   }
@@ -890,43 +945,55 @@ function refreshView(){
   if(ui.tab==='set'&&ae&&/INPUT|SELECT/.test(ae.tagName)){needRefresh=true;return}
   var y=window.scrollY;render();window.scrollTo(0,y);
 }
+function codeInput(ph){return '<input id="s_code" autocomplete="off" autocapitalize="off" spellcheck="false" dir="ltr" placeholder="'+ph+'" style="margin-top:8px;text-align:center;font-size:18px"><div class="err" id="s_err"></div>'}
 function serverCard(){
   var h='<div class="card"><h4>السيرفر (تلفون المشتريات وجهاز الإدارة)</h4>';
   if(sy.joined){
     h+='<div class="lbl">رمز المشروع: <b id="s_cv" style="direction:ltr;display:inline-block">'+esc(maskCode(sy.code))+'</b> <button class="sm" id="sshow">إظهار</button></div>';
     h+='<div id="sys" style="font-weight:600;margin:8px 0">'+esc(syText())+'</div>';
-    h+='<div class="lbl">كل حركة تنحفظ على الجهاز أولاً، وتطلع على السيرفر لما يكون في إنترنت. الجهاز الثاني يدخل بنفس الرمز.</div>';
+    if(syState.st==='denied'){
+      h+='<div class="lbl">السيرفر ما عاد يقبل الرمز المحفوظ على هذا الجهاز. اكتب الرمز الجديد، والبيانات ما بتتحرّك.</div>';
+      h+=codeInput('الرمز الجديد')+'<div class="row"><button class="btn pri" id="srekey">تحديث الرمز</button></div>';
+    }else h+='<div class="lbl">كل حركة تنحفظ على الجهاز أولاً، وتطلع على السيرفر لما يكون في إنترنت. الجهاز الثاني يدخل بنفس الرمز.</div>';
     h+='<div class="row"><button class="btn pri" id="snow">مزامنة الآن</button><button class="btn" id="soff">فصل هذا الجهاز</button></div>';
   }else{
-    h+='<div class="lbl">اكتب رمز المشروع نفسه على تلفون المشتريات وعلى جهاز الإدارة، فيشتغلان على نفس البيانات. الرمز هو مكان البيانات على السيرفر، فمن لا يعرفه لا يصل لشيء. اجعله طويلاً (12 خانة أو أكثر) وفيه حروف إنجليزية وأرقام، وانتبه للحروف الكبيرة والصغيرة.</div>';
-    h+='<input id="s_code" autocomplete="off" autocapitalize="off" spellcheck="false" dir="ltr" placeholder="رمز المشروع" style="margin-top:8px;text-align:center;font-size:18px">';
-    h+='<div class="err" id="s_err"></div>';
+    h+='<div class="lbl">اكتب رمز المشروع نفسه المكتوب على Firebase (config / access / key). تلفون المشتريات وجهاز الإدارة يدخلان بنفس الرمز ويشتغلان على نفس البيانات. إذا تغيّر الرمز على Firebase، كل جهاز ما معه الرمز الجديد بينقفل عليه.</div>';
+    h+=codeInput('رمز المشروع');
     h+='<div class="row"><button class="btn pri" id="sjoin">ربط بالسيرفر</button><button class="btn" id="sgen">اقتراح رمز</button></div>';
     h+='<div class="lbl" style="margin-top:8px">اربط تلفون المشتريات أولاً حتى تطلع بياناته الحالية على السيرفر، وبعدها جهاز الإدارة.</div>';
   }
   return h+'</div>';
 }
 function joinErr(m){var x=$('s_err');if(x)x.textContent=m;toast(m.length>60?'تعذر الربط':m)}
+function codeErrText(e){return e.kind==='offline'?'لا يوجد إنترنت. اتصل وجرّب مرة ثانية':e.kind==='denied'?'الرمز غلط: مش نفس الرمز المكتوب على Firebase. انتبه للحروف الكبيرة والصغيرة.':'تعذر الاتصال: '+e.message}
+/* the code changed on Firebase: type the new one, nothing moves */
+async function rekey(code){
+  if(!validCode(code))return joinErr('الرمز لازم يكون 8 خانات أو أكثر، بدون فراغات');
+  if(syBusy)return;
+  syBusy=true;
+  try{await register(code)}catch(e){syBusy=false;return joinErr(codeErrText(e))}
+  syBusy=false;sy.code=code;saveSync();toast('تم تحديث الرمز');syState={st:'wait',msg:'',at:0};render();syncNow(false);
+}
 async function joinServer(code){
-  if(!validCode(code))return joinErr('الرمز لازم يكون 12 خانة أو أكثر، حروف إنجليزية وأرقام معاً، بدون فراغات');
+  if(!validCode(code))return joinErr('الرمز لازم يكون 8 خانات أو أكثر، بدون فراغات');
   if(syBusy)return;
   syBusy=true;toast('جارٍ الاتصال بالسيرفر...');
   var docs;
-  try{docs=await pullDocs(code,null)}
-  catch(e){syBusy=false;return joinErr(e.kind==='offline'?'لا يوجد إنترنت. اتصل وجرّب مرة ثانية':e.kind==='denied'?'السيرفر رفض هذا الرمز لأنه مش موجود بقائمة الرموز المسموحة. ضيف الرمز بصفحة Firebase (المجموعة ok) وجرّب مرة ثانية، وانتبه للحروف الكبيرة والصغيرة.':'تعذر الاتصال: '+e.message)}
+  try{await register(code);docs=await pullDocs(placeNew(),null)}
+  catch(e){syBusy=false;return joinErr(codeErrText(e))}
   syBusy=false;
   var server={};docs.forEach(function(d){server[d.id]=d});
   var serverEntries=docs.filter(function(d){return d.id.indexOf('cfg_')!==0&&!d.d}).length;
   var localOnly=db.entries.filter(function(e){return !server[e.id]});
   var keepLocal=true;
   if(!docs.length){
-    if(db.entries.length&&!(await confirmBox('السيرفر فاضي. سيتم رفع كل بيانات هذا الجهاز ('+db.entries.length+' حركة) عليه، ويصير هذا الرمز هو مكانها. متابعة؟','رفع وربط',false)))return;
+    if(db.entries.length&&!(await confirmBox('السيرفر فاضي. سيتم رفع كل بيانات هذا الجهاز ('+db.entries.length+' حركة) عليه. متابعة؟','رفع وربط',false)))return;
   }else if(localOnly.length){
     keepLocal=await confirmBox('على السيرفر '+serverEntries+' حركة، وعلى هذا الجهاز '+localOnly.length+' حركة غير موجودة عليه. رفعها ودمجها مع السيرفر؟','رفع ودمج',false);
     if(!keepLocal&&!(await confirmBox('إذن تُشال حركات هذا الجهاز ('+localOnly.length+') وتُستعمل بيانات السيرفر فقط. تبقى نسخة منها محفوظة على الجهاز. متابعة؟','نعم، بيانات السيرفر فقط',true)))return;
-  }else if(!(await confirmBox('على السيرفر '+serverEntries+' حركة. ربط هذا الجهاز بهذا الرمز؟','ربط',false)))return;
+  }else if(!(await confirmBox('على السيرفر '+serverEntries+' حركة. ربط هذا الجهاز؟','ربط',false)))return;
   lsSet(KEY_PREV,JSON.stringify(db));
-  sy={code:code,joined:true,last:0,pend:{},rt:sy.rt};
+  sy={code:code,joined:true,v:2,old:'',last:0,pend:{},rt:sy.rt,uid:sy.uid};
   db.cu=db.cu||{};
   if(!keepLocal){
     db.entries=[];db.projects={1:[],2:[]};db.cu={};
@@ -943,13 +1010,13 @@ async function joinServer(code){
 async function disconnectServer(){
   var n=pendCount();
   if(!(await confirmBox((n?'في '+n+' حركة لم تُرفع بعد وستبقى على هذا الجهاز فقط. ':'')+'فصل هذا الجهاز عن السيرفر؟ البيانات تبقى على الجهاز، والجهاز الثاني لا يتأثر.','فصل',true)))return;
-  sy={code:'',joined:false,last:0,pend:{},rt:sy.rt};saveSync();syState={st:'off',msg:'',at:0};render();toast('تم الفصل');
+  sy={code:'',joined:false,v:2,old:'',last:0,pend:{},rt:sy.rt,uid:sy.uid};saveSync();syState={st:'off',msg:'',at:0};render();toast('تم الفصل');
 }
 
 /* ---------- events ---------- */
 document.addEventListener('click',function(ev){
   var t=ev.target;
-  var el=t.closest?t.closest('[data-tab],[data-add],[data-eid],[data-w],[data-rt],#dprev,#dnext,#wback,#wview,#wpdf,#wprint,#rview,#rpdf,#rprint,#vclose,#vzoom,#vprint,#vpdf,#applyupd,#chkupd,#bk,#bnsave,#padd,[data-pdel],#rs,#wipe,#sjoin,#sgen,#snow,#soff,#sshow'):null;
+  var el=t.closest?t.closest('[data-tab],[data-add],[data-eid],[data-w],[data-rt],#dprev,#dnext,#wback,#wview,#wpdf,#wprint,#rview,#rpdf,#rprint,#vclose,#vzoom,#vprint,#vpdf,#applyupd,#chkupd,#bk,#bnsave,#padd,[data-pdel],#rs,#wipe,#sjoin,#sgen,#snow,#soff,#sshow,#srekey'):null;
   if(!el)return;
   if(el.dataset.tab){
     if(el.dataset.box){var nb=Number(el.dataset.box);if(nb!==ui.box){ui.box=nb;lsSet('mcb_box',String(nb));ui.proj='';ui.rpt.proj='';ui.rpt.worker=''}}
@@ -970,6 +1037,7 @@ document.addEventListener('click',function(ev){
   if(el.id==='sgen'){$('s_code').value=genCode();return}
   if(el.id==='sjoin'){joinServer(clean($('s_code').value).replace(/\s/g,''));return}
   if(el.id==='snow'){syncNow(true);return}
+  if(el.id==='srekey'){rekey(clean($('s_code').value).replace(/\s/g,''));return}
   if(el.id==='sshow'){var sc=$('s_cv');if(sc)sc.textContent=sc.textContent===sy.code?maskCode(sy.code):sy.code;return}
   if(el.id==='soff'){disconnectServer();return}
   if(el.dataset.add){openForm(el.dataset.add,null,el.dataset.worker);return}
